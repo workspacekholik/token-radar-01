@@ -55,7 +55,7 @@ console.log(
 const groups = board.groups;
 const groupTotal = Object.values(groups).reduce((a, b) => a + b, 0);
 console.log(
-  `accounting: watch ${groups.rankedWatch} + early ${groups.rankedEarly} + token trades ${groups.tokenTrades} + ` +
+  `accounting: watch ${groups.rankedWatch} + early ${groups.rankedEarly} + off-list ${groups.rankedOffList} + token trades ${groups.tokenTrades} + ` +
   `token no-cap ${groups.tokenNoCap} + bridge ${groups.outBridge} + staking ${groups.outStaking} + ` +
   `exchange ${groups.outExchange} + versioned ${groups.outVersioned} + other ${groups.outOther} = ${groupTotal} (must be ${snap.protocols.length})`,
 );

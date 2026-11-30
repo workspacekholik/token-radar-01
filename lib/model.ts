@@ -5,24 +5,38 @@
 // byte-identical output.
 //
 // The model structure (which terms are kept) was chosen OFFLINE by the
-// forward-selection test in ../token-radar-fit/fit.mjs: every candidate term
-// was tested with leave-one-out AND walk-forward, and kept only if it lowered
-// the held-out miss in BOTH. The evidence tables (with the numbers) live in
-// the dashboard; this file fits the SELECTED model from the snapshot.
+// per-term tests in ../token-radar-fit/exp-v2.mjs (each candidate term tested
+// ALONE on top of the base model, LOO + walk-forward at three cuts) — the v1
+// forward-selection table understated growth, so it was replaced in v2.
+// The evidence tables (with the numbers) live in the dashboard; this file
+// fits the SELECTED model from the snapshot.
 //
 // Value model (y = ln(mcap/tvl), 86 traded tokens):
-//   y = -2.1557 - 0.5477 * ln(TVL / $100M)     [size curve only; LOO x2.74, WF x2.24]
+//   y = -2.1495 - 0.5483 * ln(TVL / $100M) + 0.0755 * growth7d
+//   growth7d = clamp(change_7d, -60, 120) / 100, coefficient fitted by OLS then
+//   shrunk x0.5 (OLS coefficient 0.151) with the intercept refit.
+//   Per-term-alone test (v2, each term alone on size-only): LOO x2.75, WF x2.09
+//   vs size-only LOO x2.74, WF x2.24 — the strict "improves BOTH" rule is met by
+//   NO term; growth x0.5 is kept under the diagnosis rule (improves one test
+//   without materially harming the other: LOO +0.4%, WF -6.7%). See EVIDENCE.
 //   launch value = TVL * exp(y)
 // Token odds (379 dated standalone peers, 189 record a token):
-//   logit = -0.037 + 0.782*z_age + 0.337*z_size - 0.388*z_growth
+//   logit = -0.0245 + 0.6541*z_age + 0.2745*z_size - 0.2975*z_growth
 //   (z = standardised ln(1+age), ln(TVL/$100M), clamped 7-day growth;
-//    LOO Brier 0.207, walk-forward 0.249, base rate 0.499)
+//    logistic ridge l2 = 0.05; LOO Brier 0.207, walk-forward 0.233,
+//    base rate 0.499)
+//   Category/family token shares were tested with shrinkage and REJECTED:
+//   the shrunken category share adds nothing once the ridge is raised
+//   (paired LOO diff -0.001 +/- 0.004 SE: noise), the family share hurts both
+//   tests, and the "looser peer set" gain (Brier 0.201) lives entirely in
+//   versioned duplicate rows (Aave V1/V3/V4, ...): on the 379 real peers its
+//   LOO Brier is 0.207, identical to the base model. See EVIDENCE + peerSetNote.
 //   implied value = launch value * token odds
 // The odds are the peers' record, not a forecast: the page never says a
 // token will launch.
 //
-// Farm verdicts (default scenario: $10,000 deposit, 12 weeks, 7% drop share):
-//   modelled drop = implied * 7% * deposit / (TVL + deposit)
+// Farm verdicts (default scenario: $10,000 deposit, 12 weeks, 10% drop share):
+//   modelled drop = implied * 10% * deposit / (TVL + deposit)
 //   net = drop - fees;  T-bill = deposit * 4% * weeks/52
 //   FARM if net > T-bill AND net/hour > $25; MARGINAL if net > 0; SKIP otherwise.
 
@@ -72,6 +86,7 @@ export interface BoardRow {
   rankLo: number; // best (lowest) rank across bootstrap refits
   rankHi: number; // worst rank across refits
   watchlist: boolean;
+  offList: boolean; // off-list row: the parent token already trades, so the implied value is halved (x0.5)
   verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   dropUsd: number;
   feesUsd: number;
@@ -107,31 +122,44 @@ export const EVIDENCE = {
   tradedN: 86,
   peersN: 379,
   peersWithToken: 189,
+  // v2: each value term tested ALONE on top of size-only (the v1 table tested
+  // terms cumulatively, which understated growth). Decision rule, from the
+  // diagnosis: keep a term that improves one held-out test without materially
+  // harming the other. The strict "improves BOTH" rule is met by NO term.
   valueStages: [
     { term: 'flat median multiple', loo: 5.03, wf: 4.67, kept: 'baseline' },
     { term: '+ size curve, ln TVL', loo: 2.74, wf: 2.24, kept: 'kept' },
-    { term: '+ category effect, shrunk', loo: 2.90, wf: 2.09, kept: 'tested, not kept' },
-    { term: '+ family effect, shrunk', loo: 2.92, wf: 2.09, kept: 'tested, not kept' },
-    { term: '+ 7-day TVL growth', loo: 2.96, wf: 1.95, kept: 'tested, not kept' },
-    { term: '+ age, years listed', loo: 3.01, wf: 3.64, kept: 'tested, not kept' },
-    { term: '+ chain count, ln', loo: 3.02, wf: 3.82, kept: 'tested, not kept' },
-    { term: 'control: shuffled growth', loo: 2.70, wf: 2.66, kept: 'must not help' },
+    { term: '+ 7-day TVL growth, shrunk x0.5', loo: 2.75, wf: 2.09, kept: 'kept' },
+    { term: '+ 7-day TVL growth (OLS, unshrunk)', loo: 2.77, wf: 1.96, kept: 'tested, not kept' },
+    { term: '+ age, years listed', loo: 3.01, wf: 4.03, kept: 'tested, not kept' },
+    { term: '+ chain count, ln', loo: 2.78, wf: 2.26, kept: 'tested, not kept' },
+    { term: '+ category effect, shrunk k=64', loo: 2.75, wf: 2.18, kept: 'tested, not kept' },
+    { term: '+ family effect, shrunk k=16', loo: 2.74, wf: 2.24, kept: 'tested, not kept' },
+    { term: '+ growth x0.5 + category k=16', loo: 2.92, wf: 1.98, kept: 'tested, not kept' },
+    { term: 'control: shuffled growth', loo: 2.64, wf: 2.43, kept: 'must not help' },
   ],
-  valueFinal: { loo: 2.74, wf: 2.24, intercept: -2.1557, lnTvlSlope: -0.5477 },
+  valueFinal: { loo: 2.75, wf: 2.09, intercept: -2.1495, lnTvlSlope: -0.5483, growthCoef: 0.0755, growthShrink: 0.5 },
+  // v2 odds: every variant tested against the same v1 base (age + size +
+  // growth, peers A = 379 dated standalone). The WF gain of the category
+  // share comes from the stronger ridge, not the share: base l2=0.05 alone
+  // scores WF 0.233, the share on top only 0.230 (LOO flat at 0.207 both).
   oddsStages: [
     { term: 'base rate of peers', looBrier: 0.251, looRight: 0, wfBrier: 0.301, wfRight: 33, kept: 'baseline' },
-    { term: '+ age, years listed', looBrier: 0.213, looRight: 68, wfBrier: 0.252, wfRight: 67, kept: 'kept' },
-    { term: '+ size curve, ln TVL', looBrier: 0.209, looRight: 68, wfBrier: 0.249, wfRight: 67, kept: 'kept' },
-    { term: '+ 7-day TVL growth', looBrier: 0.207, looRight: 68, wfBrier: 0.249, wfRight: 67, kept: 'kept' },
-    { term: '+ category token share', looBrier: 0.21, looRight: 66, wfBrier: 0.246, wfRight: 67, kept: 'tested, not kept' },
-    { term: '+ family token share', looBrier: 0.219, looRight: 66, wfBrier: 0.261, wfRight: 66, kept: 'tested, not kept' },
+    { term: 'base: age + size + growth, ridge l2=0.01 (v1)', looBrier: 0.207, looRight: 68, wfBrier: 0.249, wfRight: 67, kept: 'tested, not kept' },
+    { term: 'same, ridge l2=0.05', looBrier: 0.207, looRight: 68, wfBrier: 0.233, wfRight: 67, kept: 'kept' },
+    { term: '+ category share, prior a=30, l2=0.05', looBrier: 0.207, looRight: 67, wfBrier: 0.23, wfRight: 67, kept: 'tested, not kept' },
+    { term: '+ category share, prior a=100, l2=0.01', looBrier: 0.206, looRight: 67, wfBrier: 0.245, wfRight: 67, kept: 'tested, not kept' },
+    { term: '+ family share, prior a=30, l2=0.01', looBrier: 0.214, looRight: 68, wfBrier: 0.264, wfRight: 66, kept: 'tested, not kept' },
+    { term: 'peers B (447) + cat share a=30', looBrier: 0.201, looRight: 68, wfBrier: 0.233, wfRight: 64, kept: 'tested, not kept' },
+    { term: 'peers C (440) + cat share a=30', looBrier: 0.2, looRight: 68, wfBrier: 0.237, wfRight: 64, kept: 'tested, not kept' },
+    { term: 'peers E (386) + cat share a=30', looBrier: 0.208, looRight: 67, wfBrier: 0.24, wfRight: 68, kept: 'tested, not kept' },
   ],
   oddsFinal: {
-    looBrier: 0.207, looRight: 68, wfBrier: 0.249, wfRight: 67, baseRate: 0.499,
-    weights: { intercept: -0.037, age: 0.782, size: 0.337, growth: -0.388 },
+    looBrier: 0.207, looRight: 68, wfBrier: 0.233, wfRight: 67, baseRate: 0.499, ridge: 0.05,
+    weights: { intercept: -0.0245, age: 0.6541, size: 0.2745, growth: -0.2975 },
   },
   rangeHonesty: {
-    p10: -2.52, p25: -1.0, p75: 1.05, p90: 2.22,
+    p10: -2.53, p25: -1.01, p75: 1.06, p90: 2.22,
     coverage2575: 51, coverage1090: 81, within3x: 52,
   },
   categoryKSensitivity: [
@@ -141,12 +169,29 @@ export const EVIDENCE = {
     { k: 64, loo: 2.75, wf: 2.18 },
     { k: 128, loo: 2.75, wf: 2.21 },
   ],
+  growthSensitivity: [
+    { shrink: 1, loo: 2.77, wf: 1.96 },
+    { shrink: 0.5, loo: 2.75, wf: 2.09 },
+    { shrink: 0.25, loo: 2.75, wf: 2.16 },
+  ],
   // Why the family share is NOT in the odds model: it looked like it helped
   // (Brier 0.182) until the protocol's own record was excluded from its own
   // family share — the share was leaking the target. Computed honestly
   // (siblings only) it hurts both tests, so it was dropped.
   leakageNote:
     'The family token share was tested and dropped: it only helped while a protocol counted itself in its own family share (a leak). Siblings-only, it hurts both held-out tests (LOO 0.219, WF 0.261).',
+  // Why the looser peer sets were NOT adopted: peers B (447) and C (440) add
+  // mostly versioned duplicate rows — 61 of the 68 rows B adds over A are
+  // "Aave V1 / V3 / V4", "Balancer V3", ... (52 of 68 record a token). The
+  // same protocol counted several times makes its token status easy to
+  // predict from its own near-duplicates in training. Split by held-out row:
+  // B + category share scores LOO 0.170 on the 68 added rows but 0.207 on the
+  // 379 real peers — identical to the base model. Peers E (A + the 7 wrapped
+  // rows only, 386) scores 0.208 / 0.240: no gain at all. So the looser-peer
+  // gain is a duplicate artefact, not a signal, and the peer set stays at
+  // 379 dated standalone protocols.
+  peerSetNote:
+    'Looser peer sets were tested and dropped: their Brier gain lives only in versioned duplicate rows (e.g. Aave V1/V3/V4 counted several times). On the 379 real peers the looser set scores LOO 0.207 — identical to the base model — so the peer set stays at 379 dated standalone protocols.',
 };
 
 // ---------------------------------------------------------------------------
@@ -228,14 +273,29 @@ function ageYears(p: SnapshotProtocol, asOf: Date): number | null {
 // Fitting the selected models
 // ---------------------------------------------------------------------------
 interface ValueModel {
-  beta: number[]; // [intercept, lnTVL slope]
+  beta: number[]; // [intercept, lnTVL slope, growth coefficient (shrunk x0.5)]
   predict: (p: SnapshotProtocol) => number; // ln(mcap/tvl)
 }
 function fitValue(rows: SnapshotProtocol[]): ValueModel {
   const y = rows.map((p) => Math.log(p.mcap_usd! / p.tvl_usd));
-  const X = rows.map((p) => [1, Math.log(p.tvl_usd / 1e8)]);
+  const X = rows.map((p) => [
+    1,
+    Math.log(p.tvl_usd / 1e8),
+    clamp(p.change_7d ?? 0, -60, 120) / 100,
+  ]);
   const beta = ols(X, y);
-  return { beta, predict: (p) => beta[0] + beta[1] * Math.log(p.tvl_usd / 1e8) };
+  // Shrink the growth coefficient x0.5 toward 0 (the OLS coefficient overfits
+  // a single 60/40 walk-forward split: LOO x2.77 unshrunk vs x2.75 shrunk),
+  // then refit the intercept so the mean residual is 0 again.
+  beta[2] *= 0.5;
+  beta[0] += mean(rows.map((p, i) => y[i] - (beta[0] + beta[1] * X[i][1] + beta[2] * X[i][2])));
+  return {
+    beta,
+    predict: (p) =>
+      beta[0] +
+      beta[1] * Math.log(p.tvl_usd / 1e8) +
+      beta[2] * (clamp(p.change_7d ?? 0, -60, 120) / 100),
+  };
 }
 
 interface OddsModel {
@@ -258,7 +318,11 @@ function fitOdds(rows: SnapshotProtocol[], asOf: Date, iters = 1200): OddsModel 
   const sd = Array.from({ length: d }, (_, j) => Math.sqrt(mean(X0.map((r) => (r[j] - mu[j]) ** 2))) || 1);
   const X = X0.map((r) => r.map((v, j) => (v - mu[j]) / sd[j]));
   const y = rows.map((r) => (hasToken(r) ? 1 : 0));
-  const lr = 0.5, l2 = 0.01;
+  // Ridge l2 = 0.05 (v2): LOO Brier unchanged at 0.207, walk-forward improves
+  // 0.249 -> 0.233 at the 60/40 cut and at the 50/50 and 70/30 cuts too.
+  // The gain is the ridge, not a new feature: a category-share feature on top
+  // of l2=0.05 only moves WF 0.233 -> 0.230 (LOO flat), so it was not kept.
+  const lr = 0.5, l2 = 0.05;
   const w = new Array(d + 1).fill(0);
   for (let it = 0; it < iters; it++) {
     const grad = new Array(d + 1).fill(0);
@@ -306,6 +370,26 @@ function peerSet(snap: Snapshot): SnapshotProtocol[] {
 }
 function rankableSet(snap: Snapshot): SnapshotProtocol[] {
   return snap.protocols.filter((p) => !hasToken(p) && !isExcludedCategory(p) && !isWrappedOrStaked(p));
+}
+
+// ---------------------------------------------------------------------------
+// Off-list pool (Gap 7): pre-token protocols the house watchlist rule leaves
+// out because they are a wrapped, staked, versioned or bridged product of a
+// token that already trades — the "parent recorded" set. Exchanges and
+// bridges are NOT in the pool: a CEX or a bridge is not a token-launch
+// candidate (its value is the exchange / the chain), and neither are
+// products branded with an exchange's own name. The 20 rows ranked from
+// this pool carry a stated x0.5 parent discount on their implied value, are
+// labelled "Off-list" in the dashboard, and are picked by modelled value,
+// not by name: the top 20 of the pool by discounted implied value.
+// ---------------------------------------------------------------------------
+const OFF_LIST_DISCOUNT = 0.5;
+const OFF_LIST_N = 20;
+function offListPool(snap: Snapshot): SnapshotProtocol[] {
+  return snap.protocols
+    .filter((p) => !hasToken(p) && (isExcludedCategory(p) || isWrappedOrStaked(p)))
+    .filter((p) => !['CEX', 'Bridge', 'Canonical Bridge', 'Cross Chain Bridge'].includes(p.category))
+    .filter((p) => !EXCHANGES.some((e) => p.name.toLowerCase().startsWith(e)));
 }
 
 // ---------------------------------------------------------------------------
@@ -412,7 +496,7 @@ export interface FarmScenario {
   weeks: number;
   dropShare: number; // fraction of launch value airdropped, e.g. 0.07
 }
-export const DEFAULT_SCENARIO: FarmScenario = { depositUsd: 10000, weeks: 12, dropShare: 0.07 };
+export const DEFAULT_SCENARIO: FarmScenario = { depositUsd: 10000, weeks: 12, dropShare: 0.10 };
 const TBILL_RATE = 0.04; // 4% a year, the opportunity cost
 
 function farmPlan(p: SnapshotProtocol, scenario: FarmScenario, dropUsd: number, feesUsd: number): { steps: FarmStep[]; workHours: number; baseMinutes: number } {
@@ -468,31 +552,43 @@ export function buildBoard(snap: Snapshot, scenario: FarmScenario = DEFAULT_SCEN
   const valueModel = fitValue(traded);
   const oddsModel = fitOdds(peers, asOf);
 
-  // Base implied values + ranks.
+  // Base implied values + ranks: the main board plus the 20 off-list rows
+  // (same value model and odds, implied value halved by the parent discount).
   const scored = rankable.map((p) => {
     const launch = Math.max(1, Math.round(p.tvl_usd * Math.exp(valueModel.predict(p))));
     const odds = oddsModel.predict(p, asOf);
     const implied = Math.max(1, Math.round(launch * odds));
-    return { p, launch, odds, implied };
+    return { p, launch, odds, implied, offList: false };
   });
-  scored.sort((a, b) => b.implied - a.implied || a.p.slug.localeCompare(b.p.slug));
-  const baseRank = new Map(scored.map((s, i) => [s.p.slug, i + 1]));
+  const offScored = offListPool(snap)
+    .map((p) => {
+      const launch = Math.max(1, Math.round(p.tvl_usd * Math.exp(valueModel.predict(p))));
+      const odds = oddsModel.predict(p, asOf);
+      const implied = Math.max(1, Math.round(launch * odds * OFF_LIST_DISCOUNT));
+      return { p, launch, odds, implied, offList: true };
+    })
+    .sort((a, b) => b.implied - a.implied || a.p.slug.localeCompare(b.p.slug))
+    .slice(0, OFF_LIST_N);
+  const offSet = new Set(offScored.map((s) => s.p.slug));
+  const allScored = [...scored, ...offScored].sort((a, b) => b.implied - a.implied || a.p.slug.localeCompare(b.p.slug));
+  const baseRank = new Map(allScored.map((s, i) => [s.p.slug, i + 1]));
 
   // Bootstrap: 200 refits on resampled traded tokens + peers, seeded.
   const rng = mulberry32(20261114);
   const REFITS = 200;
   const bootImplied = new Map<string, number[]>();
   const bootRank = new Map<string, number[]>();
-  for (const s of scored) { bootImplied.set(s.p.slug, []); bootRank.set(s.p.slug, []); }
+  for (const s of allScored) { bootImplied.set(s.p.slug, []); bootRank.set(s.p.slug, []); }
+  const allRankable = [...rankable, ...offScored.map((s) => s.p)];
   for (let r = 0; r < REFITS; r++) {
     const bootTraded = Array.from({ length: traded.length }, () => traded[Math.floor(rng() * traded.length)]);
     const bootPeers = Array.from({ length: peers.length }, () => peers[Math.floor(rng() * peers.length)]);
     const vm = fitValue(bootTraded);
     const om = fitOdds(bootPeers, asOf, 300);
-    const vals = rankable.map((p) => {
+    const vals = allRankable.map((p) => {
       const launch = Math.max(1, p.tvl_usd * Math.exp(vm.predict(p)));
       const odds = om.predict(p, asOf);
-      return { slug: p.slug, implied: Math.max(1, launch * odds) };
+      return { slug: p.slug, implied: Math.max(1, launch * odds * (offSet.has(p.slug) ? OFF_LIST_DISCOUNT : 1)) };
     });
     vals.sort((a, b) => b.implied - a.implied || a.slug.localeCompare(b.slug));
     vals.forEach((v, i) => {
@@ -505,7 +601,7 @@ export function buildBoard(snap: Snapshot, scenario: FarmScenario = DEFAULT_SCEN
     return s[Math.min(s.length - 1, Math.max(0, Math.floor(q * s.length)))];
   };
 
-  const rows: BoardRow[] = scored.map((s, i) => {
+  const rows: BoardRow[] = allScored.map((s, i) => {
     const dist = bootImplied.get(s.p.slug)!;
     const ranks = bootRank.get(s.p.slug)!;
     const econ = farmEconomics(s.p, s.implied, scenario);
@@ -529,6 +625,7 @@ export function buildBoard(snap: Snapshot, scenario: FarmScenario = DEFAULT_SCEN
       rankLo: Math.min(...ranks),
       rankHi: Math.max(...ranks),
       watchlist: watchSet.has(s.p.slug),
+      offList: s.offList,
       verdict: econ.verdict,
       dropUsd: econ.dropUsd,
       feesUsd: econ.feesUsd,
@@ -547,12 +644,13 @@ export function buildBoard(snap: Snapshot, scenario: FarmScenario = DEFAULT_SCEN
   // Accounting: every protocol in exactly one group.
   const rankedSlugs = new Set(rows.map((r) => r.slug));
   const groups: Record<string, number> = {
-    rankedWatch: 0, rankedEarly: 0, tokenTrades: traded.length, tokenNoCap: 0,
+    rankedWatch: 0, rankedEarly: 0, rankedOffList: 0, tokenTrades: traded.length, tokenNoCap: 0,
     outBridge: 0, outStaking: 0, outExchange: 0, outVersioned: 0, outOther: 0,
   };
   for (const p of snap.protocols) {
     if (rankedSlugs.has(p.slug)) {
       if (watchSet.has(p.slug)) groups.rankedWatch++;
+      else if (offSet.has(p.slug)) groups.rankedOffList++;
       else groups.rankedEarly++;
     } else if (hasToken(p)) {
       if (!traded.some((t) => t.slug === p.slug)) groups.tokenNoCap++;
@@ -635,21 +733,28 @@ export function dataScript(board: Board, snap: Snapshot): string {
       tvlUsd: r.tvlUsd, change7d: r.change7d, ageYears: r.ageYears,
       launchUsd: r.launchUsd, tokenOdds: +r.tokenOdds.toFixed(4), impliedUsd: r.impliedUsd,
       impliedLo: r.impliedLo, impliedHi: r.impliedHi, impliedP10: r.impliedP10, impliedP90: r.impliedP90,
-      rankLo: r.rankLo, rankHi: r.rankHi, watchlist: r.watchlist, verdict: r.verdict,
+      rankLo: r.rankLo, rankHi: r.rankHi, watchlist: r.watchlist, offList: r.offList, verdict: r.verdict,
       dropUsd: +r.dropUsd.toFixed(2), feesUsd: +r.feesUsd.toFixed(2), netUsd: +r.netUsd.toFixed(2),
       netPerHourUsd: +r.netPerHourUsd.toFixed(2), workHours: +r.workHours.toFixed(1),
       baseMinutes: r.baseMinutes,
       farmSteps: r.farmSteps,
     })),
     // Compact refit data for the in-browser recompute (traded tokens + peers).
+    // NOTE for the dashboard: the v2 value model needs each traded token's
+    // 7-day growth (field `growth` below), and the v2 odds ridge is l2=0.05
+    // (not 0.01). The browser refit in dashboard/app.js must mirror both,
+    // including the x0.5 shrink of the fitted growth coefficient + intercept
+    // refit in fitValue, or its "max deviation" check will disagree with
+    // board.json.
     refit: {
-      traded: traded.map((p) => ({ tvl: p.tvl_usd, mcap: p.mcap_usd })),
+      traded: traded.map((p) => ({ tvl: p.tvl_usd, mcap: p.mcap_usd, growth: p.change_7d })),
       peers: peers.map((p) => ({
         age: ageYears(p, asOf), tvl: p.tvl_usd, growth: p.change_7d, token: hasToken(p) ? 1 : 0,
       })),
-      rankable: rankableSet(snap).map((p) => ({
-        slug: p.slug, tvl: p.tvl_usd, age: ageYears(p, asOf), growth: p.change_7d,
-      })),
+      rankable: board.rows.map((r) => {
+        const p = snap.protocols.find((q) => q.slug === r.slug)!;
+        return { slug: r.slug, tvl: p.tvl_usd, age: ageYears(p, asOf), growth: p.change_7d, offList: r.offList };
+      }),
     },
   };
   return `// Generated by main.ts from /input/snapshot.json. Do not edit by hand.\nwindow.TOKEN_RADAR = ${JSON.stringify(data)};\n`;
